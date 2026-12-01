@@ -82,9 +82,9 @@ class ClassifyNotificationUpdateUseCaseTest {
     }
 
     @Test
-    fun `notification after dismissal with same key is classified as POSTED`() {
-        val payload = samplePayload(title = "Alice", text = "Hey there")
-        val dismissed = NotificationRecord(
+    fun `notification with new postedAt for same key is classified as POSTED`() {
+        val payload = samplePayload(title = "Alice", text = "Hey there", postedAt = 2000L, eventAt = 2000L)
+        val previous = NotificationRecord(
             id = 2L,
             notificationKey = payload.notificationKey,
             packageName = payload.packageName,
@@ -98,14 +98,13 @@ class ClassifyNotificationUpdateUseCaseTest {
             groupKey = null,
             isOngoing = false,
             isGroupSummary = false,
-            eventType = NotificationEventType.DISMISSED,
-            removalReason = RemovalReason.SWIPED_OR_CLEARED,
+            eventType = NotificationEventType.POSTED,
             postedAt = 1000L,
-            eventAt = 2000L,
+            eventAt = 1000L,
             contentHash = classifier.computeContentHash("Alice", "Hey there", "", "")
         )
 
-        val result = classifier(payload, latestForKey = dismissed)
+        val result = classifier(payload, latestForKey = previous)
         assertEquals(NotificationClassification.RecordAs(NotificationEventType.POSTED), result)
     }
 
@@ -116,7 +115,7 @@ class ClassifyNotificationUpdateUseCaseTest {
     }
 
     @Test
-    fun `removal maps app cancel to DELETED and user swipe to DISMISSED`() = runTest {
+    fun `removal maps app cancel to DELETED and ignores user swipe dismissal`() = runTest {
         val repo = InMemoryNotificationRepository()
         val recordPosted = RecordNotificationPostedUseCase(repo, classifier)
         val recordRemoved = RecordNotificationRemovedUseCase(repo, classifier)
@@ -124,6 +123,13 @@ class ClassifyNotificationUpdateUseCaseTest {
         val posted = samplePayload(title = "Bob", text = "Secret message", postedAt = 100L, eventAt = 100L)
         assertTrue(recordPosted(posted))
 
+        // User swipe / click dismissal is ignored (no clutter)
+        val swiped = samplePayload(title = "Bob", text = "Secret message", postedAt = 100L, eventAt = 150L)
+        assertFalse(recordRemoved(swiped, RemovalReason.SWIPED_OR_CLEARED))
+        assertFalse(recordRemoved(swiped, RemovalReason.CLICKED))
+        assertEquals(1, repo.allRecords().size)
+
+        // App recall / cancellation is tracked as DELETED
         val appCancelled = samplePayload(title = "", text = "", postedAt = 100L, eventAt = 200L)
         assertTrue(recordRemoved(appCancelled, RemovalReason.CANCELLED_BY_APP))
 
@@ -133,7 +139,7 @@ class ClassifyNotificationUpdateUseCaseTest {
         assertEquals("Bob", records[1].title)
         assertEquals("Secret message", records[1].text)
 
-        // Duplicate removal for same postedAt is ignored
+        // Duplicate deletion for same postedAt is ignored
         assertFalse(recordRemoved(appCancelled, RemovalReason.CANCELLED_BY_APP))
     }
 

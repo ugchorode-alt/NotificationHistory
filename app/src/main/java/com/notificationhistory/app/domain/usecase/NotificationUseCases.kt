@@ -182,6 +182,7 @@ class ClassifyNotificationUpdateUseCase {
 
         return when {
             !isPreviouslyActive -> NotificationClassification.RecordAs(NotificationEventType.POSTED)
+            latestForKey.postedAt != payload.postedAt -> NotificationClassification.RecordAs(NotificationEventType.POSTED)
             latestForKey.contentHash == incomingHash -> NotificationClassification.Skip
             else -> NotificationClassification.RecordAs(NotificationEventType.UPDATED)
         }
@@ -280,15 +281,6 @@ class RecordNotificationRemovedUseCase(
             return false
         }
 
-        // Avoid recording duplicate removal for the same key if already marked dismissed/deleted
-        if (latest != null &&
-            (latest.eventType == NotificationEventType.DISMISSED ||
-                latest.eventType == NotificationEventType.DELETED) &&
-            latest.postedAt == payload.postedAt
-        ) {
-            return false
-        }
-
         val eventType = when (removalReason) {
             RemovalReason.CANCELLED_BY_APP,
             RemovalReason.GROUP_SUMMARY,
@@ -297,7 +289,15 @@ class RecordNotificationRemovedUseCase(
             RemovalReason.CLICKED,
             RemovalReason.SWIPED_OR_CLEARED,
             RemovalReason.LISTENER_CANCEL,
-            RemovalReason.OTHER -> NotificationEventType.DISMISSED
+            RemovalReason.OTHER -> return false
+        }
+
+        // Avoid recording duplicate deletion for the same key
+        if (latest != null &&
+            latest.eventType == NotificationEventType.DELETED &&
+            latest.postedAt == payload.postedAt
+        ) {
+            return false
         }
 
         val hash = classifier.computeContentHash(

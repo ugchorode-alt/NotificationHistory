@@ -163,9 +163,14 @@ class NotificationDaoInstrumentedTest {
                             notificationKey, packageName, appName, title, text, bigText, subText,
                             channelId, category, groupKey, isOngoing, isGroupSummary, eventType,
                             removalReason, postedAt, eventAt, contentHash
-                        ) VALUES (
+                        ) VALUES
+                        (
                             'legacy|1', 'com.legacy', 'LegacyApp', 'Legacy Title', 'Legacy Body',
                             '', '', 'ch', null, null, 0, 0, 'POSTED', null, 1000, 1000, 'h1'
+                        ),
+                        (
+                            'legacy|2', 'com.legacy', 'LegacyApp', 'Legacy Dismissed', 'Should be deleted',
+                            '', '', 'ch', null, null, 0, 0, 'DISMISSED', 'SWIPED_OR_CLEARED', 1100, 1200, 'h2'
                         )
                         """.trimIndent()
                     )
@@ -178,7 +183,7 @@ class NotificationDaoInstrumentedTest {
         FrameworkSQLiteOpenHelperFactory().create(config).writableDatabase.close()
 
         val migratedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
-            .addMigrations(AppDatabase.MIGRATION_1_2)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
             .allowMainThreadQueries()
             .build()
 

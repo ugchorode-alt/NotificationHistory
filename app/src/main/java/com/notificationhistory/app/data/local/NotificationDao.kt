@@ -12,7 +12,8 @@ interface NotificationDao {
     @Query(
         """
         SELECT n.* FROM notifications AS n
-        WHERE (:packageName IS NULL OR n.packageName = :packageName)
+        WHERE n.eventType != 'DISMISSED'
+          AND (:packageName IS NULL OR n.packageName = :packageName)
           AND (:filterByEventTypes = 0 OR n.eventType IN (:eventTypes))
           AND (:hideOngoing = 0 OR n.isOngoing = 0)
           AND (:pinnedOnly = 0 OR n.isPinned = 1)
@@ -43,6 +44,7 @@ interface NotificationDao {
         """
         SELECT packageName, appName, COUNT(*) AS totalCount, MAX(eventAt) AS latestEventAt
         FROM notifications
+        WHERE eventType != 'DISMISSED'
         GROUP BY packageName
         ORDER BY totalCount DESC, latestEventAt DESC
         """
@@ -56,27 +58,29 @@ interface NotificationDao {
         """
         SELECT * FROM notifications
         WHERE notificationKey = :notificationKey
+          AND eventType != 'DISMISSED'
         ORDER BY eventAt ASC, id ASC
         """
     )
     fun observeLifecycleByKey(notificationKey: String): Flow<List<NotificationEntity>>
 
-    @Query("SELECT COUNT(*) FROM notifications")
+    @Query("SELECT COUNT(*) FROM notifications WHERE eventType != 'DISMISSED'")
     fun observeTotalCount(): Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM notifications WHERE isPinned = 1")
+    @Query("SELECT COUNT(*) FROM notifications WHERE isPinned = 1 AND eventType != 'DISMISSED'")
     fun observePinnedCount(): Flow<Int>
 
     @Query(
         """
         SELECT eventType, COUNT(*) AS totalCount
         FROM notifications
+        WHERE eventType != 'DISMISSED'
         GROUP BY eventType
         """
     )
     fun observeEventTypeCounts(): Flow<List<EventTypeCountTuple>>
 
-    @Query("SELECT eventAt FROM notifications WHERE eventAt >= :sinceMillis ORDER BY eventAt ASC")
+    @Query("SELECT eventAt FROM notifications WHERE eventAt >= :sinceMillis AND eventType != 'DISMISSED' ORDER BY eventAt ASC")
     fun observeEventTimestampsSince(sinceMillis: Long): Flow<List<Long>>
 
     @Query(

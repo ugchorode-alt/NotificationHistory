@@ -11,6 +11,7 @@ import com.notificationhistory.app.domain.model.DateRangePreset
 import com.notificationhistory.app.domain.model.NotificationEventType
 import com.notificationhistory.app.domain.model.NotificationFilter
 import com.notificationhistory.app.domain.model.NotificationRecord
+import com.notificationhistory.app.domain.model.TrackingSettings
 import com.notificationhistory.app.domain.repository.SettingsRepository
 import com.notificationhistory.app.domain.usecase.ClearNotificationHistoryUseCase
 import com.notificationhistory.app.domain.usecase.ClearUnpinnedHistoryUseCase
@@ -43,10 +44,25 @@ enum class ExportFormat {
     JSON
 }
 
+data class HeadingGroup(
+    val groupId: String,
+    val packageName: String,
+    val appName: String,
+    val heading: String,
+    val latestRecord: NotificationRecord,
+    val records: List<NotificationRecord>
+) {
+    val hasPinned: Boolean
+        get() = records.any { it.isPinned }
+}
+
 data class DaySection(
     val title: String,
-    val records: List<NotificationRecord>
-)
+    val groups: List<HeadingGroup>
+) {
+    val totalCount: Int
+        get() = groups.sumOf { it.records.size }
+}
 
 data class HistoryUiState(
     val searchQuery: String = "",
@@ -59,6 +75,7 @@ data class HistoryUiState(
     val appFilterMode: AppFilterMode = AppFilterMode.BLOCKLIST,
     val filteredPackages: Set<String> = emptySet(),
     val sections: List<DaySection> = emptyList(),
+    val expandedGroupIds: Set<String> = emptySet(),
     val apps: List<AppSummary> = emptyList(),
     val selectedRecord: NotificationRecord? = null,
     val selectedLifecycle: List<NotificationRecord> = emptyList(),
@@ -71,7 +88,8 @@ data class HistoryUiState(
             selectedPackageName != null ||
             selectedEventTypes.isNotEmpty() ||
             dateRange.preset != DateRangePreset.ALL ||
-            pinnedOnly
+            pinnedOnly ||
+            hideOngoing
 }
 
 sealed interface HistoryEvent {
@@ -82,6 +100,7 @@ sealed interface HistoryEvent {
     data class CustomDateRangeSelected(val startMillis: Long, val endMillis: Long) : HistoryEvent
     data object HideOngoingToggled : HistoryEvent
     data object PinnedOnlyToggled : HistoryEvent
+    data class ToggleHeadingGroup(val groupId: String) : HistoryEvent
     data object LoadMore : HistoryEvent
     data class TogglePin(val id: Long) : HistoryEvent
     data class ToggleAppMute(val packageName: String) : HistoryEvent
@@ -105,8 +124,9 @@ private data class MetaSnapshot(
     val detail: NotificationRecord?,
     val lifecycle: List<NotificationRecord>,
     val accessEnabled: Boolean,
-    val settings: com.notificationhistory.app.domain.model.TrackingSettings,
-    val limit: Int
+    val settings: TrackingSettings,
+    val limit: Int,
+    val expandedGroupIds: Set<String>
 )
 
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
@@ -130,6 +150,7 @@ class HistoryViewModel(
     private val dateRange = MutableStateFlow(DateRangeFilter())
     private val pinnedOnly = MutableStateFlow(false)
     private val pageLimit = MutableStateFlow(NotificationFilter.DEFAULT_PAGE_SIZE)
+    private val expandedGroupIds = MutableStateFlow<Set<String>>(emptySet())
     private val selectedRecordAnchor = MutableStateFlow<NotificationRecord?>(null)
     private val hasNotificationAccess = MutableStateFlow(false)
 
@@ -186,14 +207,29 @@ class HistoryViewModel(
         FilterInputs(query, pkg, types, range, pinned)
     }
 
-    private val metaFlow = combine(
+    private val selectionMetaFlow = combine(
         selectedRecordFlow,
         selectedLifecycleFlow,
         hasNotificationAccess,
-        settingsRepository.settings,
-        pageLimit
-    ) { detail, lifecycle, accessEnabled, settings, limit ->
-        MetaSnapshot(detail, lifecycle, accessEnabled, settings, limit)
+        settingsRepository.settings
+    ) { detail, lifecycle, accessEnabled, settings ->
+        listOf(detail, lifecycle, accessEnabled, settings)
+    }
+
+    private val metaFlow = combine(
+        selectionMetaFlow,
+        pageLimit,
+        expandedGroupIds
+    ) { base, limit, expanded ->
+        @Suppress("UNCHECKED_CAST")
+        MetaSnapshot(
+            detail = base[0] as NotificationRecord?,
+            lifecycle = base[1] as List<NotificationRecord>,
+            accessEnabled = base[2] as Boolean,
+            settings = base[3] as TrackingSettings,
+            limit = limit,
+            expandedGroupIds = expanded
+        )
     }
 
     val uiState: StateFlow<HistoryUiState> = combine(
@@ -212,7 +248,8 @@ class HistoryViewModel(
             canLoadMore = records.size >= meta.limit,
             appFilterMode = meta.settings.appFilterMode,
             filteredPackages = meta.settings.filteredPackages,
-            sections = groupRecordsByDay(records),
+            sections = groupRecordsByDayAndHeading(records),
+            expandedGroupIds = meta.expandedGroupIds,
             apps = apps,
             selectedRecord = meta.detail,
             selectedLifecycle = meta.lifecycle,
@@ -227,7 +264,9 @@ class HistoryViewModel(
     )
 
     fun buildExportContent(format: ExportFormat): String {
-        val records = uiState.value.sections.flatMap { it.records }
+        val records = uiState.value.sections.flatMap { section ->
+            section.groups.flatMap { it.records }
+        }
         return when (format) {
             ExportFormat.CSV -> NotificationExportFormatter.toCsv(records, zoneId)
             ExportFormat.JSON -> NotificationExportFormatter.toJson(records, zoneId)
@@ -276,6 +315,11 @@ class HistoryViewModel(
                 pinnedOnly.update { !it }
                 pageLimit.value = NotificationFilter.DEFAULT_PAGE_SIZE
             }
+            is HistoryEvent.ToggleHeadingGroup -> {
+                expandedGroupIds.update { current ->
+                    if (event.groupId in current) current - event.groupId else current + event.groupId
+                }
+            }
             HistoryEvent.LoadMore -> {
                 pageLimit.update { it + NotificationFilter.DEFAULT_PAGE_SIZE }
             }
@@ -293,6 +337,7 @@ class HistoryViewModel(
                 selectedEventTypes.value = emptySet()
                 dateRange.value = DateRangeFilter()
                 pinnedOnly.value = false
+                settingsRepository.setHideOngoingInFeed(false)
                 pageLimit.value = NotificationFilter.DEFAULT_PAGE_SIZE
             }
             is HistoryEvent.RecordSelected -> {
@@ -326,7 +371,7 @@ class HistoryViewModel(
         }
     }
 
-    private fun groupRecordsByDay(records: List<NotificationRecord>): List<DaySection> {
+    private fun groupRecordsByDayAndHeading(records: List<NotificationRecord>): List<DaySection> {
         if (records.isEmpty()) return emptyList()
         val today = Instant.ofEpochMilli(nowProvider()).atZone(zoneId).toLocalDate()
         val yesterday = today.minusDays(1)
@@ -338,15 +383,37 @@ class HistoryViewModel(
             }
             .entries
             .sortedByDescending { it.key }
-            .map { (date, items) ->
-                val title = when (date) {
+            .map { (date, dayItems) ->
+                val dayTitle = when (date) {
                     today -> "Today"
                     yesterday -> "Yesterday"
                     else -> date.format(formatter)
                 }
-                DaySection(title = title, records = items)
+                val groups = dayItems
+                    .groupBy { item -> item.packageName to resolveHeading(item) }
+                    .entries
+                    .map { (keyPair, groupedItems) ->
+                        val sortedItems = groupedItems.sortedByDescending { it.eventAt }
+                        val latest = sortedItems.first()
+                        HeadingGroup(
+                            groupId = "$date|${keyPair.first}|${keyPair.second}",
+                            packageName = keyPair.first,
+                            appName = latest.appName,
+                            heading = keyPair.second,
+                            latestRecord = latest,
+                            records = sortedItems
+                        )
+                    }
+                    .sortedByDescending { it.latestRecord.eventAt }
+
+                DaySection(title = dayTitle, groups = groups)
             }
     }
+
+    private fun resolveHeading(record: NotificationRecord): String =
+        record.title.trim()
+            .ifBlank { record.conversationTitle?.trim().orEmpty() }
+            .ifBlank { record.appName }
 
     class Factory(
         private val observeHistory: ObserveNotificationHistoryUseCase,

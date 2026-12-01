@@ -256,7 +256,11 @@ private fun EventBreakdownCard(analytics: NotificationAnalytics) {
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold
             )
-            NotificationEventType.entries.forEach { type ->
+            listOf(
+                NotificationEventType.POSTED,
+                NotificationEventType.UPDATED,
+                NotificationEventType.DELETED
+            ).forEach { type ->
                 val count = countMap[type] ?: 0
                 val color = when (type) {
                     NotificationEventType.POSTED -> EventBadgeColors.postedText

@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -23,7 +24,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -31,13 +31,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.DateRange
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
@@ -100,6 +102,12 @@ private enum class ClearDialogMode {
     UNPINNED,
     ALL
 }
+
+private val TRACKED_EVENT_TYPES = listOf(
+    NotificationEventType.POSTED,
+    NotificationEventType.UPDATED,
+    NotificationEventType.DELETED
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -248,16 +256,23 @@ fun HistoryScreen(
                             item(key = "header_${section.title}") {
                                 DaySectionHeader(
                                     title = section.title,
-                                    count = section.records.size
+                                    headingCount = section.groups.size,
+                                    notificationCount = section.totalCount
                                 )
                             }
                             items(
-                                items = section.records,
-                                key = { it.id }
-                            ) { record ->
-                                NotificationHistoryCard(
-                                    record = record,
-                                    onClick = { onEvent(HistoryEvent.RecordSelected(record)) }
+                                items = section.groups,
+                                key = { it.groupId }
+                            ) { group ->
+                                HeadingGroupCard(
+                                    group = group,
+                                    expanded = group.groupId in state.expandedGroupIds,
+                                    onToggleExpand = {
+                                        onEvent(HistoryEvent.ToggleHeadingGroup(group.groupId))
+                                    },
+                                    onSelectRecord = { record ->
+                                        onEvent(HistoryEvent.RecordSelected(record))
+                                    }
                                 )
                             }
                         }
@@ -396,7 +411,7 @@ private fun PermissionBanner(
                 )
             }
             Text(
-                text = "Grant access in Android Settings so this app can log incoming, updated, dismissed, and app-deleted notifications locally on your device.",
+                text = "Grant access in Android Settings so this app can log incoming, updated, and app-deleted notifications locally on your device.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onPrimaryContainer
             )
@@ -414,11 +429,15 @@ private fun SearchAndFilterSection(
     onOpenCustomDatePicker: () -> Unit,
     onOpenAllAppsSheet: () -> Unit
 ) {
+    var showEventMenu by remember { mutableStateOf(false) }
+    var showDateMenu by remember { mutableStateOf(false) }
+    var showAppMenu by remember { mutableStateOf(false) }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(bottom = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         OutlinedTextField(
             value = state.searchQuery,
@@ -426,7 +445,7 @@ private fun SearchAndFilterSection(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp),
-            placeholder = { Text("Search app, title, or message...") },
+            placeholder = { Text("Search heading, message, or app...") },
             leadingIcon = {
                 Icon(imageVector = Icons.Rounded.Search, contentDescription = null)
             },
@@ -446,142 +465,196 @@ private fun SearchAndFilterSection(
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            FilterChip(
-                selected = state.selectedEventTypes.isEmpty(),
-                onClick = { onEvent(HistoryEvent.EventTypeToggled(null)) },
-                label = { Text("All Events") }
-            )
-            NotificationEventType.entries.forEach { type ->
+            // Event + Flags Dropdown
+            Box {
+                val eventFiltersActive = state.selectedEventTypes.isNotEmpty() || state.pinnedOnly || state.hideOngoing
+                val eventLabel = buildEventDropdownLabel(state)
                 FilterChip(
-                    selected = type in state.selectedEventTypes,
-                    onClick = { onEvent(HistoryEvent.EventTypeToggled(type)) },
-                    label = { Text(type.displayLabel()) }
+                    selected = eventFiltersActive,
+                    onClick = { showEventMenu = true },
+                    label = { Text(eventLabel) },
+                    trailingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowDropDown,
+                            contentDescription = "Filter by event"
+                        )
+                    }
                 )
-            }
-            FilterChip(
-                selected = state.pinnedOnly,
-                onClick = { onEvent(HistoryEvent.PinnedOnlyToggled) },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.PushPin,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                },
-                label = { Text("Pinned") }
-            )
-            FilterChip(
-                selected = state.hideOngoing,
-                onClick = { onEvent(HistoryEvent.HideOngoingToggled) },
-                label = { Text("Hide Ongoing") }
-            )
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            DatePresetChip(
-                label = "All Dates",
-                selected = state.dateRange.preset == DateRangePreset.ALL,
-                onClick = { onEvent(HistoryEvent.DatePresetSelected(DateRangePreset.ALL)) }
-            )
-            DatePresetChip(
-                label = "Today",
-                selected = state.dateRange.preset == DateRangePreset.TODAY,
-                onClick = { onEvent(HistoryEvent.DatePresetSelected(DateRangePreset.TODAY)) }
-            )
-            DatePresetChip(
-                label = "Last 7 Days",
-                selected = state.dateRange.preset == DateRangePreset.LAST_7_DAYS,
-                onClick = { onEvent(HistoryEvent.DatePresetSelected(DateRangePreset.LAST_7_DAYS)) }
-            )
-            DatePresetChip(
-                label = "Last 30 Days",
-                selected = state.dateRange.preset == DateRangePreset.LAST_30_DAYS,
-                onClick = { onEvent(HistoryEvent.DatePresetSelected(DateRangePreset.LAST_30_DAYS)) }
-            )
-            FilterChip(
-                selected = state.dateRange.preset == DateRangePreset.CUSTOM,
-                onClick = onOpenCustomDatePicker,
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.DateRange,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                },
-                label = { Text(formatCustomDateLabel(state.dateRange)) }
-            )
-        }
-
-        if (state.apps.isNotEmpty()) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                item(key = "all_apps") {
-                    FilterChip(
-                        selected = state.selectedPackageName == null,
-                        onClick = { onEvent(HistoryEvent.AppFilterSelected(null)) },
-                        label = { Text("All Apps") }
-                    )
-                }
-                items(
-                    items = state.apps.take(8),
-                    key = { it.packageName }
-                ) { app ->
-                    FilterChip(
-                        selected = state.selectedPackageName == app.packageName,
+                DropdownMenu(
+                    expanded = showEventMenu,
+                    onDismissRequest = { showEventMenu = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("All Events") },
+                        trailingIcon = if (state.selectedEventTypes.isEmpty()) {
+                            { Icon(Icons.Rounded.Check, contentDescription = null) }
+                        } else null,
                         onClick = {
-                            val next = if (state.selectedPackageName == app.packageName) null else app.packageName
-                            onEvent(HistoryEvent.AppFilterSelected(next))
-                        },
-                        label = { Text("${app.appName} (${app.totalCount})") }
+                            onEvent(HistoryEvent.EventTypeToggled(null))
+                            showEventMenu = false
+                        }
+                    )
+                    TRACKED_EVENT_TYPES.forEach { type ->
+                        val selected = type in state.selectedEventTypes
+                        DropdownMenuItem(
+                            text = { Text(type.displayLabel()) },
+                            trailingIcon = if (selected) {
+                                { Icon(Icons.Rounded.Check, contentDescription = null) }
+                            } else null,
+                            onClick = {
+                                onEvent(HistoryEvent.EventTypeToggled(type))
+                            }
+                        )
+                    }
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = { Text("Pinned Only") },
+                        trailingIcon = if (state.pinnedOnly) {
+                            { Icon(Icons.Rounded.Check, contentDescription = null) }
+                        } else null,
+                        onClick = {
+                            onEvent(HistoryEvent.PinnedOnlyToggled)
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Hide Ongoing") },
+                        trailingIcon = if (state.hideOngoing) {
+                            { Icon(Icons.Rounded.Check, contentDescription = null) }
+                        } else null,
+                        onClick = {
+                            onEvent(HistoryEvent.HideOngoingToggled)
+                        }
                     )
                 }
-                if (state.apps.size > 8) {
-                    item(key = "more_apps") {
-                        FilterChip(
-                            selected = state.apps.drop(8).any { it.packageName == state.selectedPackageName },
-                            onClick = onOpenAllAppsSheet,
+            }
+
+            // Date Dropdown
+            Box {
+                val dateActive = state.dateRange.preset != DateRangePreset.ALL
+                FilterChip(
+                    selected = dateActive,
+                    onClick = { showDateMenu = true },
+                    label = { Text(dateDropdownLabel(state.dateRange)) },
+                    trailingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowDropDown,
+                            contentDescription = "Filter by date"
+                        )
+                    }
+                )
+                DropdownMenu(
+                    expanded = showDateMenu,
+                    onDismissRequest = { showDateMenu = false }
+                ) {
+                    val presets = listOf(
+                        DateRangePreset.ALL to "All Dates",
+                        DateRangePreset.TODAY to "Today",
+                        DateRangePreset.LAST_7_DAYS to "Last 7 Days",
+                        DateRangePreset.LAST_30_DAYS to "Last 30 Days"
+                    )
+                    presets.forEach { (preset, label) ->
+                        DropdownMenuItem(
+                            text = { Text(label) },
+                            trailingIcon = if (state.dateRange.preset == preset) {
+                                { Icon(Icons.Rounded.Check, contentDescription = null) }
+                            } else null,
+                            onClick = {
+                                onEvent(HistoryEvent.DatePresetSelected(preset))
+                                showDateMenu = false
+                            }
+                        )
+                    }
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = { Text("Custom Range...") },
+                        trailingIcon = if (state.dateRange.preset == DateRangePreset.CUSTOM) {
+                            { Icon(Icons.Rounded.Check, contentDescription = null) }
+                        } else null,
+                        onClick = {
+                            showDateMenu = false
+                            onOpenCustomDatePicker()
+                        }
+                    )
+                }
+            }
+
+            // App Dropdown
+            Box {
+                val selectedAppName = state.apps
+                    .firstOrNull { it.packageName == state.selectedPackageName }
+                    ?.appName ?: "All Apps"
+                FilterChip(
+                    selected = state.selectedPackageName != null,
+                    onClick = { showAppMenu = true },
+                    label = {
+                        Text(
+                            text = selectedAppName,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    trailingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowDropDown,
+                            contentDescription = "Filter by app"
+                        )
+                    }
+                )
+                DropdownMenu(
+                    expanded = showAppMenu,
+                    onDismissRequest = { showAppMenu = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("All Apps") },
+                        trailingIcon = if (state.selectedPackageName == null) {
+                            { Icon(Icons.Rounded.Check, contentDescription = null) }
+                        } else null,
+                        onClick = {
+                            onEvent(HistoryEvent.AppFilterSelected(null))
+                            showAppMenu = false
+                        }
+                    )
+                    state.apps.take(8).forEach { app ->
+                        DropdownMenuItem(
                             leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.Apps,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
+                                AppIconBadge(
+                                    packageName = app.packageName,
+                                    appName = app.appName,
+                                    sizeDp = 22
                                 )
                             },
-                            label = { Text("All (${state.apps.size})") }
+                            text = { Text("${app.appName} (${app.totalCount})") },
+                            trailingIcon = if (state.selectedPackageName == app.packageName) {
+                                { Icon(Icons.Rounded.Check, contentDescription = null) }
+                            } else null,
+                            onClick = {
+                                onEvent(HistoryEvent.AppFilterSelected(app.packageName))
+                                showAppMenu = false
+                            }
+                        )
+                    }
+                    if (state.apps.size > 8) {
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text("Browse all apps (${state.apps.size})...") },
+                            onClick = {
+                                showAppMenu = false
+                                onOpenAllAppsSheet()
+                            }
                         )
                     }
                 }
             }
-        }
 
-        if (state.hasActiveFilters) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "${state.totalVisibleCount} matching notification(s)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            if (state.hasActiveFilters) {
                 TextButton(
                     onClick = { onEvent(HistoryEvent.ResetFilters) },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                 ) {
-                    Text("Reset filters")
+                    Text("Reset")
                 }
             }
         }
@@ -589,22 +662,10 @@ private fun SearchAndFilterSection(
 }
 
 @Composable
-private fun DatePresetChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
-    FilterChip(
-        selected = selected,
-        onClick = onClick,
-        label = { Text(label) }
-    )
-}
-
-@Composable
 private fun DaySectionHeader(
     title: String,
-    count: Int
+    headingCount: Int,
+    notificationCount: Int
 ) {
     Row(
         modifier = Modifier
@@ -620,7 +681,11 @@ private fun DaySectionHeader(
             color = MaterialTheme.colorScheme.primary
         )
         Text(
-            text = "$count",
+            text = if (headingCount == notificationCount) {
+                "$notificationCount"
+            } else {
+                "$headingCount headings • $notificationCount total"
+            },
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -628,88 +693,170 @@ private fun DaySectionHeader(
 }
 
 @Composable
-private fun NotificationHistoryCard(
-    record: NotificationRecord,
-    onClick: () -> Unit
+private fun HeadingGroupCard(
+    group: HeadingGroup,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    onSelectRecord: (NotificationRecord) -> Unit
 ) {
+    val latest = group.latestRecord
+    val isMulti = group.records.size > 1
+
     Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
+        modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
         )
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.Top
-        ) {
-            AppIconBadge(
-                packageName = record.packageName,
-                appName = record.appName
-            )
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = buildString {
-                            append(record.appName)
-                            record.conversationTitle?.let { append(" • $it") }
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (record.isPinned) {
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Icon(
-                            imageVector = Icons.Rounded.PushPin,
-                            contentDescription = "Pinned",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(14.dp)
-                        )
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        if (isMulti) onToggleExpand() else onSelectRecord(latest)
                     }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    EventTypeBadge(eventType = record.eventType)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = formatTime(record.eventAt),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                    .padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                AppIconBadge(
+                    packageName = group.packageName,
+                    appName = group.appName
+                )
 
-                if (record.title.isNotBlank()) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = buildString {
+                                append(group.appName)
+                                val convo = latest.conversationTitle
+                                if (!convo.isNullOrBlank() && convo != group.heading) {
+                                    append(" • $convo")
+                                }
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (group.hasPinned) {
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.PushPin,
+                                contentDescription = "Pinned",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                        if (isMulti) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    text = "${group.records.size}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        } else {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            EventTypeBadge(eventType = latest.eventType)
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = formatTime(latest.eventAt),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (isMulti) {
+                            Spacer(modifier = Modifier.width(2.dp))
+                            Icon(
+                                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = if (expanded) "Collapse group" else "Expand group",
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
                     Text(
-                        text = record.title,
+                        text = group.heading,
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                }
 
-                if (record.displayBody.isNotBlank()) {
-                    Text(
-                        text = record.displayBody,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (!expanded && latest.displayBody.isNotBlank()) {
+                        Text(
+                            text = latest.displayBody,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = isMulti && expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 12.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    HorizontalDivider(thickness = 0.5.dp)
+                    group.records.forEach { item ->
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onSelectRecord(item) },
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                EventTypeBadge(eventType = item.eventType)
+                                Text(
+                                    text = item.displayBody.ifBlank { item.title },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (item.isPinned) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PushPin,
+                                        contentDescription = "Pinned",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                                Text(
+                                    text = formatTime(item.eventAt),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1163,8 +1310,8 @@ private fun EmptyHistoryState(
             )
             Text(
                 text = when {
-                    hasFilters -> "Try adjusting your search query, event type, app, or date filters."
-                    hasAccess -> "New, updated, dismissed, and app-deleted notifications will appear here automatically."
+                    hasFilters -> "Try adjusting your search query or dropdown filters."
+                    hasAccess -> "New, updated, and app-deleted notifications will appear here grouped by heading."
                     else -> "Enable Notification Access to start capturing your notification history."
                 },
                 style = MaterialTheme.typography.bodySmall,
@@ -1182,6 +1329,26 @@ private fun EmptyHistoryState(
             }
         }
     }
+}
+
+private fun buildEventDropdownLabel(state: HistoryUiState): String {
+    val parts = mutableListOf<String>()
+    if (state.selectedEventTypes.size == 1) {
+        parts += state.selectedEventTypes.first().displayLabel()
+    } else if (state.selectedEventTypes.size > 1) {
+        parts += "${state.selectedEventTypes.size} Events"
+    }
+    if (state.pinnedOnly) parts += "Pinned"
+    if (state.hideOngoing) parts += "No Ongoing"
+    return if (parts.isEmpty()) "All Events" else parts.joinToString(" • ")
+}
+
+private fun dateDropdownLabel(dateRange: DateRangeFilter): String = when (dateRange.preset) {
+    DateRangePreset.ALL -> "All Dates"
+    DateRangePreset.TODAY -> "Today"
+    DateRangePreset.LAST_7_DAYS -> "Last 7 Days"
+    DateRangePreset.LAST_30_DAYS -> "Last 30 Days"
+    DateRangePreset.CUSTOM -> formatCustomDateLabel(dateRange)
 }
 
 private fun copyNotificationText(context: Context, record: NotificationRecord) {

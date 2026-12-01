@@ -77,12 +77,21 @@ class HistoryViewModelTest {
 
         assertEquals(3, viewModel.uiState.value.totalVisibleCount)
         assertEquals(listOf("Today", "Yesterday"), viewModel.uiState.value.sections.map { it.title })
+        // Today has 2 notifications under heading "Alice" grouped into 1 HeadingGroup
+        val todayGroups = viewModel.uiState.value.sections.first().groups
+        assertEquals(1, todayGroups.size)
+        assertEquals("Alice", todayGroups.first().heading)
+        assertEquals(2, todayGroups.first().records.size)
+
+        viewModel.onEvent(HistoryEvent.ToggleHeadingGroup(todayGroups.first().groupId))
+        advanceUntilIdle()
+        assertTrue(todayGroups.first().groupId in viewModel.uiState.value.expandedGroupIds)
 
         viewModel.onEvent(HistoryEvent.SearchQueryChanged("Flight"))
         advanceTimeBy(300)
         advanceUntilIdle()
         assertEquals(1, viewModel.uiState.value.totalVisibleCount)
-        assertEquals("Gmail", viewModel.uiState.value.sections.first().records.first().appName)
+        assertEquals("Gmail", viewModel.uiState.value.sections.first().groups.first().appName)
 
         viewModel.onEvent(HistoryEvent.ResetFilters)
         advanceTimeBy(300)
@@ -92,7 +101,10 @@ class HistoryViewModelTest {
         viewModel.onEvent(HistoryEvent.EventTypeToggled(NotificationEventType.DELETED))
         advanceUntilIdle()
         assertEquals(1, viewModel.uiState.value.totalVisibleCount)
-        assertEquals(NotificationEventType.DELETED, viewModel.uiState.value.sections.first().records.first().eventType)
+        assertEquals(
+            NotificationEventType.DELETED,
+            viewModel.uiState.value.sections.first().groups.first().latestRecord.eventType
+        )
 
         viewModel.onEvent(HistoryEvent.DatePresetSelected(DateRangePreset.TODAY))
         advanceUntilIdle()
@@ -121,7 +133,7 @@ class HistoryViewModelTest {
         advanceUntilIdle()
         assertTrue(viewModel.uiState.value.hideOngoing)
         assertEquals(1, viewModel.uiState.value.totalVisibleCount)
-        assertEquals("com.whatsapp", viewModel.uiState.value.sections.first().records.first().packageName)
+        assertEquals("com.whatsapp", viewModel.uiState.value.sections.first().groups.first().packageName)
 
         viewModel.onEvent(HistoryEvent.ToggleAppMute("com.spotify"))
         advanceUntilIdle()
@@ -157,7 +169,7 @@ class HistoryViewModelTest {
         viewModel.onEvent(HistoryEvent.ClearUnpinnedHistory)
         advanceUntilIdle()
         assertEquals(1, viewModel.uiState.value.totalVisibleCount)
-        assertEquals(1L, viewModel.uiState.value.sections.first().records.first().id)
+        assertEquals(1L, viewModel.uiState.value.sections.first().groups.first().latestRecord.id)
 
         val csv = viewModel.buildExportContent(ExportFormat.CSV)
         val json = viewModel.buildExportContent(ExportFormat.JSON)
