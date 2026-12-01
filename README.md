@@ -26,6 +26,10 @@ An offline-first Android app built with **Kotlin**, **Jetpack Compose (Material 
 - `USE_BIOMETRIC`: Used when enabling optional app lock.
 - `android:allowBackup="false"` and database backup exclusions prevent Android cloud backup/device transfer of saved notifications.
 
+## Download & Install
+
+Grab the latest `.apk` from the [Releases](https://github.com/ugchorode-alt/NotificationHistory/releases) page, install it on Android 8.0+ (API 26+), open **Notification History**, tap **Open Notification Access Settings**, and enable **Notification History Tracker**.
+
 ## Build & Test
 
 1. Open the project in **Android Studio** (or set `ANDROID_HOME` / `sdk.dir` in `local.properties` with JDK 17+).
